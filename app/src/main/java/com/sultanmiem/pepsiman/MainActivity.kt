@@ -125,7 +125,7 @@ class MainActivity : Activity() {
     private fun buildScreen() {
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
+            this.gravity = Gravity.CENTER
             setPadding(28, 24, 28, 24)
             setBackgroundColor(Color.rgb(12, 17, 27))
         }
