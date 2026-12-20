@@ -232,6 +232,7 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_sultanmiem_pepsiman_MainActivity_nativeStop(JNIEnv* env, jobject) {
     if (g_game_loaded) { retro_unload_game(); g_game_loaded = false; }
     if (g_initialized) { retro_deinit(); g_initialized = false; }
+    for (auto& button : g_buttons) button.store(false, std::memory_order_relaxed);
     if (g_activity) { env->DeleteGlobalRef(g_activity); g_activity = nullptr; }
     g_video_method = nullptr;
     g_audio_method = nullptr;
