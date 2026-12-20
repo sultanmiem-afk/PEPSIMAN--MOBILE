@@ -1,15 +1,223 @@
 #include <jni.h>
 #include <libretro.h>
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
 #include <string>
+#include <vector>
 
 extern "C" RETRO_API void retro_get_system_info(struct retro_system_info* info);
+extern "C" RETRO_API void retro_set_environment(retro_environment_t);
+extern "C" RETRO_API void retro_set_video_refresh(retro_video_refresh_t);
+extern "C" RETRO_API void retro_set_audio_sample(retro_audio_sample_t);
+extern "C" RETRO_API void retro_set_audio_sample_batch(retro_audio_sample_batch_t);
+extern "C" RETRO_API void retro_set_input_poll(retro_input_poll_t);
+extern "C" RETRO_API void retro_set_input_state(retro_input_state_t);
+extern "C" RETRO_API void retro_init(void);
+extern "C" RETRO_API void retro_deinit(void);
+extern "C" RETRO_API bool retro_load_game(const struct retro_game_info*);
+extern "C" RETRO_API void retro_unload_game(void);
+extern "C" RETRO_API void retro_run(void);
+
+namespace {
+JavaVM* g_vm = nullptr;
+jobject g_activity = nullptr;
+jmethodID g_video_method = nullptr;
+jmethodID g_audio_method = nullptr;
+std::string g_system_dir, g_save_dir;
+bool g_initialized = false, g_game_loaded = false;
+unsigned g_pixel_format = RETRO_PIXEL_FORMAT_XRGB8888;
+const retro_variable k_options[] = {
+    {"swanstation_GPU_Renderer", "Renderer; Software"},
+    {"swanstation_GPU_UseThread", "Use GPU Thread; false"},
+    {"swanstation_CDROM_ReadThread", "CD-ROM Read Thread; true"},
+    {"swanstation_CDROM_ReadaheadSectors", "CD-ROM Readahead; 8"},
+    {"swanstation_CPU_ExecutionMode", "CPU Execution Mode; Recompiler"},
+    {"swanstation_CPU_FastmemMode", "Fastmem Mode; MMap"},
+    {nullptr, nullptr}
+};
+
+JNIEnv* current_env(bool* attached = nullptr) {
+    if (attached) *attached = false;
+    if (!g_vm) return nullptr;
+    JNIEnv* env = nullptr;
+    const jint status = g_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+    if (status == JNI_EDETACHED) {
+        if (g_vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return nullptr;
+        if (attached) *attached = true;
+    } else if (status != JNI_OK) return nullptr;
+    return env;
+}
+
+bool environment(unsigned command, void* data) {
+    switch (command) {
+        case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: {
+            const auto format = *static_cast<const retro_pixel_format*>(data);
+            if (format != RETRO_PIXEL_FORMAT_XRGB8888 && format != RETRO_PIXEL_FORMAT_RGB565)
+                return false;
+            g_pixel_format = static_cast<unsigned>(format);
+            return true;
+        }
+        case RETRO_ENVIRONMENT_SET_VARIABLES:
+            return true;
+        case RETRO_ENVIRONMENT_GET_VARIABLE: {
+            auto* variable = static_cast<retro_variable*>(data);
+            variable->value = nullptr;
+            for (const auto& option : k_options) {
+                if (option.key && std::strcmp(option.key, variable->key) == 0) {
+                    variable->value = std::strchr(option.value, ';') + 2;
+                    return true;
+                }
+            }
+            return false;
+        }
+        case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
+            *static_cast<bool*>(data) = false;
+            return true;
+        case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+            *static_cast<const char**>(data) = g_system_dir.c_str();
+            return true;
+        case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
+            *static_cast<const char**>(data) = g_save_dir.c_str();
+            return true;
+        case RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME:
+            return true;
+        case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS:
+            *static_cast<bool*>(data) = true;
+            return true;
+        default:
+            return false;
+    }
+}
+
+void video_refresh(const void* data, unsigned width, unsigned height, size_t pitch) {
+    if (!data || !width || !height || !g_activity || !g_video_method) return;
+    bool attached = false;
+    JNIEnv* env = current_env(&attached);
+    if (!env) return;
+    const size_t count = static_cast<size_t>(width) * height;
+    std::vector<jint> pixels(count);
+    const auto* source = static_cast<const uint8_t*>(data);
+    for (unsigned y = 0; y < height; ++y) {
+        if (g_pixel_format == RETRO_PIXEL_FORMAT_RGB565) {
+            const auto* row = reinterpret_cast<const uint16_t*>(source + y * pitch);
+            for (unsigned x = 0; x < width; ++x) {
+                const uint16_t p = row[x];
+                const uint32_t r = ((p >> 11) & 31) * 255 / 31;
+                const uint32_t g = ((p >> 5) & 63) * 255 / 63;
+                const uint32_t b = (p & 31) * 255 / 31;
+                pixels[static_cast<size_t>(y) * width + x] = static_cast<jint>(0xFF000000u | (r << 16) | (g << 8) | b);
+            }
+        } else {
+            std::memcpy(pixels.data() + static_cast<size_t>(y) * width,
+                        source + y * pitch, width * sizeof(uint32_t));
+        }
+    }
+    jintArray frame = env->NewIntArray(static_cast<jsize>(count));
+    if (frame) {
+        env->SetIntArrayRegion(frame, 0, static_cast<jsize>(count), pixels.data());
+        env->CallVoidMethod(g_activity, g_video_method, frame, static_cast<jint>(width), static_cast<jint>(height));
+        env->DeleteLocalRef(frame);
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (attached) g_vm->DetachCurrentThread();
+}
+
+void audio_sample(int16_t left, int16_t right) {
+    const int16_t samples[] = {left, right};
+    bool attached = false;
+    JNIEnv* env = current_env(&attached);
+    if (!env || !g_activity || !g_audio_method) return;
+    jshortArray audio = env->NewShortArray(2);
+    if (audio) {
+        env->SetShortArrayRegion(audio, 0, 2, samples);
+        env->CallVoidMethod(g_activity, g_audio_method, audio);
+        env->DeleteLocalRef(audio);
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (attached) g_vm->DetachCurrentThread();
+}
+
+size_t audio_batch(const int16_t* samples, size_t frames) {
+    if (!samples || !frames || !g_activity || !g_audio_method) return frames;
+    bool attached = false;
+    JNIEnv* env = current_env(&attached);
+    if (!env) return frames;
+    const size_t sample_count = frames * 2;
+    jshortArray audio = env->NewShortArray(static_cast<jsize>(sample_count));
+    if (audio) {
+        env->SetShortArrayRegion(audio, 0, static_cast<jsize>(sample_count), samples);
+        env->CallVoidMethod(g_activity, g_audio_method, audio);
+        env->DeleteLocalRef(audio);
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (attached) g_vm->DetachCurrentThread();
+    return frames;
+}
+
+void input_poll() {}
+int16_t input_state(unsigned, unsigned device, unsigned, unsigned id) {
+    if (device != RETRO_DEVICE_JOYPAD) return 0;
+    (void)id;
+    return 0;
+}
+}
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_sultanmiem_pepsiman_MainActivity_nativeCoreInfo(JNIEnv* env, jobject /* thiz */) {
+Java_com_sultanmiem_pepsiman_MainActivity_nativeCoreInfo(JNIEnv* env, jobject) {
     retro_system_info info{};
     retro_get_system_info(&info);
     const std::string name = info.library_name ? info.library_name : "SwanStation";
     const std::string version = info.library_version ? info.library_version : "unknown";
     const std::string result = name + " " + version;
     return env->NewStringUTF(result.c_str());
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_sultanmiem_pepsiman_MainActivity_nativeStart(JNIEnv* env, jobject activity,
+                                                       jstring system_dir, jstring save_dir, jstring game_path) {
+    if (g_game_loaded) retro_unload_game();
+    if (g_initialized) retro_deinit();
+    if (g_activity) env->DeleteGlobalRef(g_activity);
+    env->GetJavaVM(&g_vm);
+    g_activity = env->NewGlobalRef(activity);
+    jclass cls = env->GetObjectClass(activity);
+    g_video_method = env->GetMethodID(cls, "onNativeVideo", "([III)V");
+    g_audio_method = env->GetMethodID(cls, "onNativeAudio", "([S)V");
+    if (env->ExceptionCheck()) { env->ExceptionClear(); return JNI_FALSE; }
+    const char* system = env->GetStringUTFChars(system_dir, nullptr);
+    const char* save = env->GetStringUTFChars(save_dir, nullptr);
+    const char* game = env->GetStringUTFChars(game_path, nullptr);
+    g_system_dir = system ? system : "";
+    g_save_dir = save ? save : "";
+    struct retro_game_info info{};
+    info.path = game;
+    retro_set_environment(environment);
+    retro_set_video_refresh(video_refresh);
+    retro_set_audio_sample(audio_sample);
+    retro_set_audio_sample_batch(audio_batch);
+    retro_set_input_poll(input_poll);
+    retro_set_input_state(input_state);
+    retro_init();
+    g_initialized = true;
+    const bool loaded = retro_load_game(&info);
+    g_game_loaded = loaded;
+    env->ReleaseStringUTFChars(system_dir, system);
+    env->ReleaseStringUTFChars(save_dir, save);
+    env->ReleaseStringUTFChars(game_path, game);
+    return loaded ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_sultanmiem_pepsiman_MainActivity_nativeRunFrame(JNIEnv*, jobject) {
+    if (g_game_loaded) retro_run();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_sultanmiem_pepsiman_MainActivity_nativeStop(JNIEnv* env, jobject) {
+    if (g_game_loaded) { retro_unload_game(); g_game_loaded = false; }
+    if (g_initialized) { retro_deinit(); g_initialized = false; }
+    if (g_activity) { env->DeleteGlobalRef(g_activity); g_activity = nullptr; }
+    g_video_method = nullptr;
+    g_audio_method = nullptr;
 }
