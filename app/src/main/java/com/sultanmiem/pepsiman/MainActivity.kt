@@ -16,6 +16,8 @@ class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("pepsiman_setup", MODE_PRIVATE) }
     private lateinit var biosStatus: TextView
     private lateinit var gameStatus: TextView
+    private var coreLoaded = false
+    private var coreError: String? = null
 
     companion object {
         private const val PICK_BIOS = 1001
@@ -24,6 +26,12 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        try {
+            System.loadLibrary("swanstation_libretro_android")
+            coreLoaded = true
+        } catch (error: UnsatisfiedLinkError) {
+            coreError = error.message
+        }
         buildScreen()
         refreshStatuses()
     }
@@ -74,9 +82,13 @@ class MainActivity : Activity() {
         }, buttonParams())
 
         val note = TextView(this).apply {
-            text = "نسخة الواجهة الأولية — ربط نواة SwanStation سيأتي في المرحلة التالية."
+            text = if (coreLoaded) {
+                "SwanStation native core: LOADED • Libretro frontend integration pending"
+            } else {
+                "SwanStation native core failed to load: ${coreError ?: "unknown error"}"
+            }
             textSize = 11f
-            setTextColor(Color.GRAY)
+            setTextColor(if (coreLoaded) Color.rgb(100, 210, 140) else Color.LTGRAY)
             gravity = Gravity.CENTER
             setPadding(8, 18, 8, 0)
         }
@@ -111,9 +123,14 @@ class MainActivity : Activity() {
     }
 
     private fun showCoreNotice() {
+        val message = if (coreLoaded) {
+            "تم تحميل مكتبة SwanStation بنجاح. ما زلنا نحتاج ربط Libretro frontend بالصورة والصوت وأزرار التحكم قبل تشغيل اللعبة."
+        } else {
+            "تعذر تحميل مكتبة SwanStation native core. أعد بناء APK وافحص سجل البناء."
+        }
         android.app.AlertDialog.Builder(this)
             .setTitle("محرك المحاكاة")
-            .setMessage("الواجهة وحفظ مسارات الملفات جاهزان كبداية. لم يتم ربط نواة SwanStation بعد، لذلك التشغيل الفعلي غير متاح في هذه النسخة.")
+            .setMessage(message)
             .setPositiveButton("حسنًا", null)
             .show()
     }
@@ -121,7 +138,7 @@ class MainActivity : Activity() {
     private fun showSettingsNotice() {
         android.app.AlertDialog.Builder(this)
             .setTitle("إعدادات المحاكي")
-            .setMessage("سيتم إضافة إعدادات الرسوميات والصوت والتحكم والحفظ عند ربط نواة المحاكي.")
+            .setMessage("ستظهر إعدادات الرسوميات والصوت والتحكم والحفظ بعد اكتمال ربط Libretro frontend.")
             .setPositiveButton("حسنًا", null)
             .show()
     }
