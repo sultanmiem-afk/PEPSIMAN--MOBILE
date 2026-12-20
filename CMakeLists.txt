@@ -166,3 +166,7 @@ endif()
 enable_testing()
 add_subdirectory(dep)
 add_subdirectory(src)
+
+if(ANDROID)
+  add_subdirectory(app/src/main/cpp)
+endif()
