@@ -1,0 +1,56 @@
+name: Android Libretro Core
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - android-core-ci
+    paths:
+      - ".github/workflows/android-core.yml"
+      - "CMakeLists.txt"
+      - "CMakeModules/**"
+      - "dep/**"
+      - "src/**"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.abi }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+          - abi: armeabi-v7a
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK
+        run: sdkmanager "ndk;27.2.12479018"
+
+      - name: Configure
+        run: |
+          cmake -S . -B build \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/27.2.12479018/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI="${{ matrix.abi }}" \
+            -DANDROID_PLATFORM=android-24 \
+            -DANDROID_STL=c++_shared \
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Compile SwanStation core
+        run: cmake --build build --target swanstation_libretro --parallel 2
+
+      - name: Upload core
+        uses: actions/upload-artifact@v4
+        with:
+          name: swanstation-android-${{ matrix.abi }}
+          path: build/swanstation_libretro_android.so
+          if-no-files-found: error
+          retention-days: 14
