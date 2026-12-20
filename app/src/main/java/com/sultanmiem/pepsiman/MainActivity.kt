@@ -26,6 +26,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("pepsiman_setup", MODE_PRIVATE) }
@@ -35,6 +36,11 @@ class MainActivity : Activity() {
     private var coreError: String? = null
     private val coreLoaded: Boolean get() = coreInfo != null
     private lateinit var frameImage: ImageView
+    private var frameBitmap: Bitmap? = null
+    @Volatile private var latestFramePixels: IntArray? = null
+    @Volatile private var latestFrameWidth = 0
+    @Volatile private var latestFrameHeight = 0
+    private val videoUpdatePending = AtomicBoolean(false)
     @Volatile private var emulationRunning = false
     @Volatile private var fastForwardHeld = false
     private var emulationThread: Thread? = null
@@ -76,13 +82,36 @@ class MainActivity : Activity() {
     private external fun nativeLoadState(data: ByteArray): Boolean
     private external fun nativeStop()
     private external fun nativeSetButtonState(id: Int, pressed: Boolean)
+    private external fun nativeSetThreadedRendering(enabled: Boolean)
 
     fun onNativeVideo(pixels: IntArray, width: Int, height: Int) {
-        runOnUiThread {
-            if (!::frameImage.isInitialized || width <= 0 || height <= 0) return@runOnUiThread
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
-            frameImage.setImageBitmap(bitmap)
+        if (width <= 0 || height <= 0) return
+        latestFramePixels = pixels
+        latestFrameWidth = width
+        latestFrameHeight = height
+        // Keep at most one UI update queued so slow rendering cannot build a backlog.
+        if (videoUpdatePending.compareAndSet(false, true)) {
+            runOnUiThread {
+                try {
+                    if (::frameImage.isInitialized) {
+                        val frame = latestFramePixels
+                        val w = latestFrameWidth
+                        val h = latestFrameHeight
+                        if (frame != null && w > 0 && h > 0) {
+                            var bitmap = frameBitmap
+                            if (bitmap == null || bitmap.width != w || bitmap.height != h) {
+                                bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                frameBitmap = bitmap
+                                frameImage.setImageBitmap(bitmap)
+                            }
+                            bitmap.setPixels(frame, 0, w, 0, 0, w, h)
+                            frameImage.invalidate()
+                        }
+                    }
+                } finally {
+                    videoUpdatePending.set(false)
+                }
+            }
         }
     }
 
@@ -346,6 +375,7 @@ class MainActivity : Activity() {
                     FileOutputStream(biosFile).use { output -> input.copyTo(output) }
                 } ?: throw IllegalStateException("تعذر قراءة ملف BIOS")
                 val saves = File(filesDir, "saves").apply { mkdirs() }
+                nativeSetThreadedRendering(prefs.getBoolean("threaded_rendering", true))
                 startAudioOutput()
                 val loaded = nativeStart(biosDir.absolutePath, saves.absolutePath, gamePath.absolutePath)
                 if (!loaded) throw IllegalStateException("محرك SwanStation رفض ملف اللعبة أو لم يتمكن من تهيئة BIOS.")
@@ -358,11 +388,13 @@ class MainActivity : Activity() {
                 emulationThread = Thread {
                     while (emulationRunning) {
                         val start = System.nanoTime()
-                        nativeRunFrame()
+                        // Run two emulated frames per normal display interval for real 2x.
+                        val framesThisTick = if (fastForwardHeld) 2 else 1
+                        repeat(framesThisTick) {
+                            if (emulationRunning) nativeRunFrame()
+                        }
                         val elapsed = (System.nanoTime() - start) / 1_000_000
-                        // Hold the 2x control to target twice the normal frame rate.
-                        val targetFrameMs = if (fastForwardHeld) 8L else 16L
-                        val delay = targetFrameMs - elapsed
+                        val delay = 16L - elapsed
                         if (delay > 0) try { Thread.sleep(delay) } catch (_: InterruptedException) {}
                     }
                 }.apply { name = "PepsiMan-Emulation"; start() }
@@ -376,6 +408,18 @@ class MainActivity : Activity() {
                 }
             }
         }.start()
+    }
+
+    private fun restartCurrentEmulation() {
+        if (!emulationRunning) return
+        emulationRunning = false
+        fastForwardHeld = false
+        Thread {
+            try { emulationThread?.join(1500) } catch (_: InterruptedException) {}
+            try { nativeStop() } catch (_: UnsatisfiedLinkError) {}
+            stopAudioOutput()
+            runOnUiThread { startEmulation() }
+        }.apply { name = "PepsiMan-Restart"; start() }
     }
 
     private fun hideSystemBars() {
@@ -426,6 +470,24 @@ class MainActivity : Activity() {
         }
         screen.addView(saveStatesButton, FrameLayout.LayoutParams(dp(58), dp(48),
             Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(12) })
+
+        val settingsButton = TextView(this).apply {
+            text = "⚙"
+            textSize = 25f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(14).toFloat()
+                setColor(Color.argb(190, 28, 38, 55))
+                setStroke(dp(1), Color.LTGRAY)
+            }
+            setOnClickListener { showSettingsNotice() }
+        }
+        screen.addView(settingsButton, FrameLayout.LayoutParams(dp(52), dp(48),
+            Gravity.TOP or Gravity.RIGHT).apply { topMargin = dp(12); rightMargin = dp(14) })
+        frameImage.scaleType = if (prefs.getString("aspect_mode", "fit") == "crop")
+            ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
 
         // Compact D-pad on the lower-left.
         val dpad = FrameLayout(this)
@@ -605,10 +667,51 @@ class MainActivity : Activity() {
     }
 
     private fun showSettingsNotice() {
+        val threaded = prefs.getBoolean("threaded_rendering", true)
+        val crop = prefs.getString("aspect_mode", "fit") == "crop"
+        val items = arrayOf(
+            "تحسين الأداء: ${if (threaded) "مفعّل" else "متوقف"}",
+            "نسبة الصورة: ${if (crop) "ملء الشاشة" else "4:3 دون قص"}",
+            "الدقة الداخلية"
+        )
         android.app.AlertDialog.Builder(this)
-            .setTitle("إعدادات المحاكي")
-            .setMessage("ستظهر إعدادات الرسوميات والصوت والتحكم والحفظ بعد اكتمال ربط Libretro frontend.")
-            .setPositiveButton("حسنًا", null)
+            .setTitle("إعدادات PEPSI MAN")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> {
+                        val enabled = !prefs.getBoolean("threaded_rendering", true)
+                        prefs.edit().putBoolean("threaded_rendering", enabled).apply()
+                        if (emulationRunning) {
+                            android.app.AlertDialog.Builder(this)
+                                .setTitle("تم حفظ الإعداد")
+                                .setMessage("تغيير وضع الأداء يحتاج إعادة تشغيل المحرك لتطبيقه.")
+                                .setNegativeButton("لاحقًا", null)
+                                .setPositiveButton("إعادة التشغيل الآن") { _, _ -> restartCurrentEmulation() }
+                                .show()
+                        } else {
+                            nativeSetThreadedRendering(enabled)
+                            android.widget.Toast.makeText(this, "سيُطبّق وضع الأداء عند تشغيل اللعبة", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    1 -> {
+                        val next = if (crop) "fit" else "crop"
+                        prefs.edit().putString("aspect_mode", next).apply()
+                        if (::frameImage.isInitialized) {
+                            frameImage.scaleType = if (next == "crop")
+                                ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
+                        }
+                        android.widget.Toast.makeText(this,
+                            if (next == "crop") "تم اختيار ملء الشاشة" else "تم اختيار نسبة 4:3 دون قص",
+                            android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                    2 -> android.app.AlertDialog.Builder(this)
+                        .setTitle("الدقة الداخلية")
+                        .setMessage("نسخة PEPSI MAN الحالية تستخدم العارض البرمجي، وخيار رفع الدقة الداخلية في SwanStation يعمل مع العارض العتادي. لذلك لن نعرض 2x أو 3x كأنها تعمل وهي لا تغيّر دقة اللعبة. نحتاج دمج العارض العتادي أولًا.")
+                        .setPositiveButton("حسنًا", null)
+                        .show()
+                }
+            }
+            .setNegativeButton("إغلاق", null)
             .show()
     }
 
