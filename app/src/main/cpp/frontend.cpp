@@ -32,6 +32,7 @@ std::string g_system_dir, g_save_dir;
 bool g_initialized = false, g_game_loaded = false;
 std::vector<int16_t> g_pending_audio;
 std::mutex g_core_mutex;
+std::atomic_bool g_use_gpu_thread{true};
 std::array<std::atomic_bool, 16> g_buttons{};
 unsigned g_pixel_format = RETRO_PIXEL_FORMAT_XRGB8888;
 const retro_variable k_options[] = {
@@ -70,6 +71,12 @@ bool environment(unsigned command, void* data) {
         case RETRO_ENVIRONMENT_GET_VARIABLE: {
             auto* variable = static_cast<retro_variable*>(data);
             variable->value = nullptr;
+            if (std::strcmp(variable->key, "swanstation_GPU_UseThread") == 0) {
+                static thread_local std::string threaded_value;
+                threaded_value = g_use_gpu_thread.load(std::memory_order_relaxed) ? "true" : "false";
+                variable->value = threaded_value.c_str();
+                return true;
+            }
             for (const auto& option : k_options) {
                 if (option.key && std::strcmp(option.key, variable->key) == 0) {
                     variable->value = std::strchr(option.value, ';') + 2;
@@ -230,6 +237,11 @@ Java_com_sultanmiem_pepsiman_MainActivity_nativeStart(JNIEnv* env, jobject activ
     env->ReleaseStringUTFChars(save_dir, save);
     env->ReleaseStringUTFChars(game_path, game);
     return loaded ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_sultanmiem_pepsiman_MainActivity_nativeSetThreadedRendering(JNIEnv*, jobject, jboolean enabled) {
+    g_use_gpu_thread.store(enabled == JNI_TRUE, std::memory_order_relaxed);
 }
 
 extern "C" JNIEXPORT void JNICALL
