@@ -13,6 +13,12 @@ import android.widget.TextView
 import android.graphics.Color
 import android.graphics.Typeface
 import android.database.Cursor
+import android.provider.OpenableColumns
+import android.graphics.Bitmap
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
+import android.widget.ImageView
 import java.io.File
 import java.io.FileOutputStream
 
@@ -23,6 +29,10 @@ class MainActivity : Activity() {
     private var coreInfo: String? = null
     private var coreError: String? = null
     private val coreLoaded: Boolean get() = coreInfo != null
+    private lateinit var frameImage: ImageView
+    @Volatile private var emulationRunning = false
+    private var emulationThread: Thread? = null
+    private var audioTrack: AudioTrack? = null
 
     companion object {
         private const val PICK_BIOS = 1001
@@ -43,6 +53,22 @@ class MainActivity : Activity() {
     }
 
     private external fun nativeCoreInfo(): String
+    private external fun nativeStart(systemDir: String, saveDir: String, gamePath: String): Boolean
+    private external fun nativeRunFrame()
+    private external fun nativeStop()
+
+    fun onNativeVideo(pixels: IntArray, width: Int, height: Int) {
+        runOnUiThread {
+            if (!::frameImage.isInitialized || width <= 0 || height <= 0) return@runOnUiThread
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
+            frameImage.setImageBitmap(bitmap)
+        }
+    }
+
+    fun onNativeAudio(samples: ShortArray) {
+        audioTrack?.write(samples, 0, samples.size)
+    }
 
     private fun buildScreen() {
         val page = LinearLayout(this).apply {
@@ -68,6 +94,10 @@ class MainActivity : Activity() {
 
         biosStatus = statusText()
         gameStatus = statusText()
+        frameImage = ImageView(this).apply {
+            setBackgroundColor(Color.BLACK)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
 
         page.addView(title, matchWrap())
         page.addView(subtitle, matchWrap())
@@ -83,7 +113,7 @@ class MainActivity : Activity() {
         page.addView(gameStatus, matchWrap())
         page.addView(spacer(18))
         page.addView(actionButton("تشغيل Pepsi Man", Color.rgb(205, 35, 50)) {
-            showCoreNotice()
+            startEmulation()
         }, buttonParams())
         page.addView(actionButton("إعدادات المحاكي", Color.rgb(45, 53, 68)) {
             showSettingsNotice()
@@ -213,19 +243,73 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showCoreNotice() {
-        val gamePath = prefs.getString("game_path", null)
-        val hasGame = gamePath != null && File(gamePath).exists()
-        val message = when {
-            !hasGame -> "اختر مجلد اللعبة أولًا ليتم حفظ ملفات CUE/BIN أو CHD/ISO داخل التطبيق."
-            !coreLoaded -> "تعذر تحميل مكتبة SwanStation native core. أعد بناء APK وافحص سجل البناء."
-            else -> "تم حفظ اللعبة ومكتبة SwanStation متصلة. ما زلنا نحتاج إكمال Libretro frontend للصورة والصوت وأزرار التحكم قبل تشغيل اللعبة."
+    private fun startEmulation() {
+        val gamePath = prefs.getString("game_path", null)?.let { File(it) }
+        val biosUri = prefs.getString("bios_uri", null)?.let { Uri.parse(it) }
+        if (gamePath?.exists() != true || biosUri == null) {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("ملفات ناقصة")
+                .setMessage("اختر ملف BIOS ومجلد اللعبة أولًا.")
+                .setPositiveButton("حسنًا", null).show()
+            return
         }
-        android.app.AlertDialog.Builder(this)
-            .setTitle("محرك المحاكاة")
-            .setMessage(message)
-            .setPositiveButton("حسنًا", null)
-            .show()
+        if (!coreLoaded) {
+            android.app.AlertDialog.Builder(this).setMessage("تعذر تحميل محرك SwanStation.").setPositiveButton("حسنًا", null).show()
+            return
+        }
+        Thread {
+            try {
+                val biosDir = File(filesDir, "bios").apply { mkdirs() }
+                val displayName = contentResolver.query(biosUri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                } ?: "bios.bin"
+                val safeName = File(displayName).name
+                val biosFile = File(biosDir, safeName)
+                contentResolver.openInputStream(biosUri)?.use { input ->
+                    FileOutputStream(biosFile).use { output -> input.copyTo(output) }
+                } ?: throw IllegalStateException("تعذر قراءة ملف BIOS")
+                val saves = File(filesDir, "saves").apply { mkdirs() }
+                val minBuffer = AudioTrack.getMinBufferSize(44100, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+                audioTrack = AudioTrack(
+                    AudioManager.STREAM_MUSIC, 44100, AudioFormat.CHANNEL_OUT_STEREO,
+                    AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuffer, 16384), AudioTrack.MODE_STREAM
+                ).apply { play() }
+                val loaded = nativeStart(biosDir.absolutePath, saves.absolutePath, gamePath.absolutePath)
+                if (!loaded) throw IllegalStateException("محرك SwanStation رفض ملف اللعبة أو لم يتمكن من تهيئة BIOS.")
+                emulationRunning = true
+                runOnUiThread { setContentView(frameImage) }
+                emulationThread = Thread {
+                    while (emulationRunning) {
+                        val start = System.nanoTime()
+                        nativeRunFrame()
+                        val elapsed = (System.nanoTime() - start) / 1_000_000
+                        val delay = 16 - elapsed
+                        if (delay > 0) try { Thread.sleep(delay) } catch (_: InterruptedException) {}
+                    }
+                }.apply { name = "PepsiMan-Emulation"; start() }
+            } catch (error: Exception) {
+                audioTrack?.pause()
+                audioTrack?.release()
+                audioTrack = null
+                runOnUiThread {
+                    android.app.AlertDialog.Builder(this)
+                        .setTitle("تعذر تشغيل اللعبة")
+                        .setMessage(error.message ?: "حدث خطأ أثناء بدء المحاكي.")
+                        .setPositiveButton("حسنًا", null).show()
+                }
+            }
+        }.start()
+    }
+
+    override fun onDestroy() {
+        emulationRunning = false
+        emulationThread?.join(500)
+        try { nativeStop() } catch (_: UnsatisfiedLinkError) {}
+        audioTrack?.pause()
+        audioTrack?.flush()
+        audioTrack?.release()
+        audioTrack = null
+        super.onDestroy()
     }
 
     private fun showSettingsNotice() {
