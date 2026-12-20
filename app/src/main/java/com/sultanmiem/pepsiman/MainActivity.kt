@@ -38,7 +38,7 @@ class MainActivity : Activity() {
     @Volatile private var emulationRunning = false
     private var emulationThread: Thread? = null
     private var audioTrack: AudioTrack? = null
-    private val audioQueue = ArrayBlockingQueue<ShortArray>(16)
+    private val audioQueue = ArrayBlockingQueue<ShortArray>(64)
     @Volatile private var audioRunning = false
     private var audioThread: Thread? = null
 
@@ -86,7 +86,7 @@ class MainActivity : Activity() {
 
     private fun startAudioOutput() {
         val minBuffer = AudioTrack.getMinBufferSize(44100, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
-        val bufferBytes = maxOf(minBuffer * 4, 32768)
+        val bufferBytes = maxOf(minBuffer * 8, 65536)
         audioTrack = AudioTrack(
             AudioManager.STREAM_MUSIC, 44100, AudioFormat.CHANNEL_OUT_STEREO,
             AudioFormat.ENCODING_PCM_16BIT, bufferBytes, AudioTrack.MODE_STREAM
@@ -361,60 +361,92 @@ class MainActivity : Activity() {
         screen.addView(frameImage, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
-        // Direction pad on the left.
-        addControlButton(screen, "▲", 4, Gravity.BOTTOM or Gravity.LEFT, 62, 62, 0, 0, 0, 142)
-        addControlButton(screen, "▼", 5, Gravity.BOTTOM or Gravity.LEFT, 62, 62, 0, 0, 0, 18)
-        addControlButton(screen, "◀", 6, Gravity.BOTTOM or Gravity.LEFT, 62, 62, 0, 0, 134, 80)
-        addControlButton(screen, "▶", 7, Gravity.BOTTOM or Gravity.LEFT, 62, 62, 134, 0, 0, 80)
-        // PlayStation face buttons: Cross, Circle, Square, Triangle.
-        addControlButton(screen, "×", 0, Gravity.BOTTOM or Gravity.RIGHT, 66, 66, 0, 0, 78, 80)
-        addControlButton(screen, "○", 8, Gravity.BOTTOM or Gravity.RIGHT, 66, 66, 78, 0, 0, 80)
-        addControlButton(screen, "□", 1, Gravity.BOTTOM or Gravity.RIGHT, 66, 66, 0, 0, 156, 150)
-        addControlButton(screen, "△", 9, Gravity.BOTTOM or Gravity.RIGHT, 66, 66, 156, 0, 0, 150)
-        addControlButton(screen, "SELECT", 2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 76, 38, 0, 0, 50, 28, 13f)
-        addControlButton(screen, "START", 3, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 76, 38, 50, 0, 0, 28, 13f)
+
+        // Compact D-pad on the lower-left.
+        val dpad = FrameLayout(this)
+        val dpadSize = dp(190)
+        val directionSize = dp(58)
+        addControlButton(dpad, "▲", 4, Gravity.TOP or Gravity.CENTER_HORIZONTAL, directionSize, directionSize)
+        addControlButton(dpad, "▼", 5, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, directionSize, directionSize)
+        addControlButton(dpad, "◀", 6, Gravity.CENTER_VERTICAL or Gravity.LEFT, directionSize, directionSize)
+        addControlButton(dpad, "▶", 7, Gravity.CENTER_VERTICAL or Gravity.RIGHT, directionSize, directionSize)
+        screen.addView(dpad, FrameLayout.LayoutParams(dpadSize, dpadSize, Gravity.BOTTOM or Gravity.LEFT).apply {
+            leftMargin = dp(18)
+            bottomMargin = dp(22)
+        })
+
+        // PlayStation face buttons in a diamond on the lower-right.
+        val face = FrameLayout(this)
+        val faceSize = dp(190)
+        val faceButtonSize = dp(60)
+        addControlButton(face, "△", 9, Gravity.TOP or Gravity.CENTER_HORIZONTAL, faceButtonSize, faceButtonSize)
+        addControlButton(face, "×", 0, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, faceButtonSize, faceButtonSize)
+        addControlButton(face, "□", 1, Gravity.CENTER_VERTICAL or Gravity.LEFT, faceButtonSize, faceButtonSize)
+        addControlButton(face, "○", 8, Gravity.CENTER_VERTICAL or Gravity.RIGHT, faceButtonSize, faceButtonSize)
+        screen.addView(face, FrameLayout.LayoutParams(faceSize, faceSize, Gravity.BOTTOM or Gravity.RIGHT).apply {
+            rightMargin = dp(18)
+            bottomMargin = dp(22)
+        })
+
+        val middle = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        middle.addView(makeControlButton("SELECT", 2, 13f), LinearLayout.LayoutParams(dp(76), dp(38)).apply {
+            rightMargin = dp(10)
+        })
+        middle.addView(makeControlButton("START", 3, 13f), LinearLayout.LayoutParams(dp(76), dp(38)).apply {
+            leftMargin = dp(10)
+        })
+        screen.addView(middle, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        ).apply { bottomMargin = dp(28) })
         return screen
     }
 
     private fun addControlButton(
         parent: FrameLayout, label: String, buttonId: Int, gravity: Int,
-        width: Int, height: Int, left: Int, top: Int, right: Int, bottom: Int,
-        textSize: Float = 24f
+        width: Int, height: Int
     ) {
-        val button = TextView(this).apply {
+        parent.addView(makeControlButton(label, buttonId, 24f),
+            FrameLayout.LayoutParams(width, height, gravity))
+    }
+
+    private fun makeControlButton(label: String, buttonId: Int, textSize: Float): TextView {
+        return TextView(this).apply {
             text = label
             this.textSize = textSize
             setTextColor(Color.WHITE)
             setGravity(Gravity.CENTER)
-            alpha = 0.68f
+            alpha = 0.72f
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(Color.rgb(35, 48, 67))
-                setStroke(2, Color.argb(180, 220, 230, 245))
+                setStroke(dp(2), Color.argb(210, 220, 230, 245))
             }
             isClickable = true
             isFocusable = true
             setOnTouchListener { _, event ->
                 when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                    MotionEvent.ACTION_DOWN -> {
                         nativeSetButtonState(buttonId, true)
-                        alpha = 0.95f
+                        alpha = 1.0f
                         true
                     }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         nativeSetButtonState(buttonId, false)
-                        alpha = 0.68f
+                        alpha = 0.72f
                         true
                     }
                     else -> true
                 }
             }
         }
-        val params = FrameLayout.LayoutParams(width, height, gravity).apply {
-            setMargins(left, top, right, bottom)
-        }
-        parent.addView(button, params)
     }
+
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density + 0.5f).toInt()
 
     private fun showSettingsNotice() {
         android.app.AlertDialog.Builder(this)
