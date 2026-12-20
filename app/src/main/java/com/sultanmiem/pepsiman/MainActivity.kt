@@ -456,9 +456,8 @@ class MainActivity : Activity() {
                 }
             }
         }
-        screen.addView(speedButton, FrameLayout.LayoutParams(dp(58), dp(58), Gravity.TOP or Gravity.RIGHT).apply {
-            topMargin = dp(16)
-            rightMargin = dp(16)
+        screen.addView(speedButton, FrameLayout.LayoutParams(dp(58), dp(58), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin = dp(82)
         })
 
         return screen
