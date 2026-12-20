@@ -59,6 +59,14 @@ class MainActivity : Activity() {
         }
         buildScreen()
         refreshStatuses()
+
+        // Once BIOS and game have been configured, boot Pepsi Man automatically
+        // on every subsequent app launch. First-time setup still uses the launch button.
+        val savedGame = prefs.getString("game_path", null)?.let { File(it) }
+        val savedBios = prefs.getString("bios_uri", null)
+        if (savedGame?.isFile == true && !savedBios.isNullOrBlank()) {
+            window.decorView.post { startEmulation() }
+        }
     }
 
     private external fun nativeCoreInfo(): String
@@ -165,9 +173,23 @@ class MainActivity : Activity() {
         }, buttonParams())
         page.addView(gameStatus, matchWrap())
         page.addView(spacer(18))
-        page.addView(actionButton("تشغيل Pepsi Man", Color.rgb(205, 35, 50)) {
-            startEmulation()
-        }, buttonParams())
+        val savedGame = prefs.getString("game_path", null)?.let { File(it) }
+        val alreadyConfigured = savedGame?.isFile == true &&
+            !prefs.getString("bios_uri", null).isNullOrBlank()
+        if (alreadyConfigured) {
+            val launching = TextView(this).apply {
+                text = "جاري تشغيل PEPSI MAN..."
+                textSize = 16f
+                setTextColor(Color.rgb(100, 210, 140))
+                gravity = Gravity.CENTER
+                setPadding(8, 18, 8, 18)
+            }
+            page.addView(launching, matchWrap())
+        } else {
+            page.addView(actionButton("تشغيل Pepsi Man", Color.rgb(205, 35, 50)) {
+                startEmulation()
+            }, buttonParams())
+        }
         page.addView(actionButton("إعدادات المحاكي", Color.rgb(45, 53, 68)) {
             showSettingsNotice()
         }, buttonParams())
