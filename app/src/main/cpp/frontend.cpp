@@ -26,6 +26,7 @@ jmethodID g_video_method = nullptr;
 jmethodID g_audio_method = nullptr;
 std::string g_system_dir, g_save_dir;
 bool g_initialized = false, g_game_loaded = false;
+std::vector<int16_t> g_pending_audio;
 unsigned g_pixel_format = RETRO_PIXEL_FORMAT_XRGB8888;
 const retro_variable k_options[] = {
     {"swanstation_GPU_Renderer", "Renderer; Software"},
@@ -109,8 +110,11 @@ void video_refresh(const void* data, unsigned width, unsigned height, size_t pit
                 pixels[static_cast<size_t>(y) * width + x] = static_cast<jint>(0xFF000000u | (r << 16) | (g << 8) | b);
             }
         } else {
-            std::memcpy(pixels.data() + static_cast<size_t>(y) * width,
-                        source + y * pitch, width * sizeof(uint32_t));
+            const auto* row = reinterpret_cast<const uint32_t*>(source + y * pitch);
+            for (unsigned x = 0; x < width; ++x) {
+                // Libretro XRGB8888 has no alpha channel; Android Bitmap requires opaque alpha.
+                pixels[static_cast<size_t>(y) * width + x] = static_cast<jint>(0xFF000000u | (row[x] & 0x00FFFFFFu));
+            }
         }
     }
     jintArray frame = env->NewIntArray(static_cast<jsize>(count));
@@ -123,27 +127,11 @@ void video_refresh(const void* data, unsigned width, unsigned height, size_t pit
     if (attached) g_vm->DetachCurrentThread();
 }
 
-void audio_sample(int16_t left, int16_t right) {
-    const int16_t samples[] = {left, right};
+void send_audio_to_java(const int16_t* samples, size_t sample_count) {
+    if (!samples || !sample_count || !g_activity || !g_audio_method) return;
     bool attached = false;
     JNIEnv* env = current_env(&attached);
-    if (!env || !g_activity || !g_audio_method) return;
-    jshortArray audio = env->NewShortArray(2);
-    if (audio) {
-        env->SetShortArrayRegion(audio, 0, 2, samples);
-        env->CallVoidMethod(g_activity, g_audio_method, audio);
-        env->DeleteLocalRef(audio);
-    }
-    if (env->ExceptionCheck()) env->ExceptionClear();
-    if (attached) g_vm->DetachCurrentThread();
-}
-
-size_t audio_batch(const int16_t* samples, size_t frames) {
-    if (!samples || !frames || !g_activity || !g_audio_method) return frames;
-    bool attached = false;
-    JNIEnv* env = current_env(&attached);
-    if (!env) return frames;
-    const size_t sample_count = frames * 2;
+    if (!env) return;
     jshortArray audio = env->NewShortArray(static_cast<jsize>(sample_count));
     if (audio) {
         env->SetShortArrayRegion(audio, 0, static_cast<jsize>(sample_count), samples);
@@ -152,6 +140,24 @@ size_t audio_batch(const int16_t* samples, size_t frames) {
     }
     if (env->ExceptionCheck()) env->ExceptionClear();
     if (attached) g_vm->DetachCurrentThread();
+}
+
+void audio_sample(int16_t left, int16_t right) {
+    g_pending_audio.push_back(left);
+    g_pending_audio.push_back(right);
+    if (g_pending_audio.size() >= 1024) {
+        send_audio_to_java(g_pending_audio.data(), g_pending_audio.size());
+        g_pending_audio.clear();
+    }
+}
+
+size_t audio_batch(const int16_t* samples, size_t frames) {
+    if (!samples || !frames) return frames;
+    if (!g_pending_audio.empty()) {
+        send_audio_to_java(g_pending_audio.data(), g_pending_audio.size());
+        g_pending_audio.clear();
+    }
+    send_audio_to_java(samples, frames * 2);
     return frames;
 }
 
