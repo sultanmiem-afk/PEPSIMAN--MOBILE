@@ -325,7 +325,11 @@ class MainActivity : Activity() {
                 val loaded = nativeStart(biosDir.absolutePath, saves.absolutePath, gamePath.absolutePath)
                 if (!loaded) throw IllegalStateException("محرك SwanStation رفض ملف اللعبة أو لم يتمكن من تهيئة BIOS.")
                 emulationRunning = true
-                runOnUiThread { setContentView(createGameScreen()) }
+                runOnUiThread {
+                    window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    setContentView(createGameScreen())
+                    hideSystemBars()
+                }
                 emulationThread = Thread {
                     while (emulationRunning) {
                         val start = System.nanoTime()
@@ -345,6 +349,23 @@ class MainActivity : Activity() {
                 }
             }
         }.start()
+    }
+
+    private fun hideSystemBars() {
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            )
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && emulationRunning) hideSystemBars()
     }
 
     override fun onDestroy() {
