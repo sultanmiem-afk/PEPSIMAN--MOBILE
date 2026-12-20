@@ -16,7 +16,7 @@ class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("pepsiman_setup", MODE_PRIVATE) }
     private lateinit var biosStatus: TextView
     private lateinit var gameStatus: TextView
-    private var coreLoaded = false
+    private var coreInfo: String? = null
     private var coreError: String? = null
 
     companion object {
@@ -27,14 +27,16 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         try {
-            System.loadLibrary("swanstation_libretro_android")
-            coreLoaded = true
+            System.loadLibrary("pepsiman_frontend")
+            coreInfo = nativeCoreInfo()
         } catch (error: UnsatisfiedLinkError) {
             coreError = error.message
         }
         buildScreen()
         refreshStatuses()
     }
+
+    private external fun nativeCoreInfo(): String
 
     private fun buildScreen() {
         val page = LinearLayout(this).apply {
@@ -82,13 +84,10 @@ class MainActivity : Activity() {
         }, buttonParams())
 
         val note = TextView(this).apply {
-            text = if (coreLoaded) {
-                "SwanStation native core: LOADED • Libretro frontend integration pending"
-            } else {
-                "SwanStation native core failed to load: ${coreError ?: "unknown error"}"
-            }
+            text = coreInfo?.let { "Native bridge connected: $it • Game frontend still in progress" }
+                ?: "SwanStation native bridge failed: ${coreError ?: "unknown error"}"
             textSize = 11f
-            setTextColor(if (coreLoaded) Color.rgb(100, 210, 140) else Color.LTGRAY)
+            setTextColor(if (coreInfo != null) Color.rgb(100, 210, 140) else Color.LTGRAY)
             gravity = Gravity.CENTER
             setPadding(8, 18, 8, 0)
         }
