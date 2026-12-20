@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.provider.DocumentsContract
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -11,6 +12,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.graphics.Color
 import android.graphics.Typeface
+import android.database.Cursor
+import java.io.File
+import java.io.FileOutputStream
 
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("pepsiman_setup", MODE_PRIVATE) }
@@ -18,10 +22,12 @@ class MainActivity : Activity() {
     private lateinit var gameStatus: TextView
     private var coreInfo: String? = null
     private var coreError: String? = null
+    private val coreLoaded: Boolean get() = coreInfo != null
 
     companion object {
         private const val PICK_BIOS = 1001
-        private const val PICK_GAME = 1002
+        private const val PICK_GAME_FOLDER = 1002
+        private val GAME_EXTENSIONS = setOf("cue", "bin", "chd", "iso", "img", "sub")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -67,12 +73,12 @@ class MainActivity : Activity() {
         page.addView(subtitle, matchWrap())
         page.addView(spacer(22))
         page.addView(actionButton("اختيار ملف BIOS", Color.rgb(25, 105, 190)) {
-            chooseFile(PICK_BIOS, "اختر ملف BIOS")
+            chooseBios()
         }, buttonParams())
         page.addView(biosStatus, matchWrap())
         page.addView(spacer(8))
-        page.addView(actionButton("اختيار ملف اللعبة", Color.rgb(25, 105, 190)) {
-            chooseFile(PICK_GAME, "اختر ملف اللعبة")
+        page.addView(actionButton("اختيار مجلد اللعبة (مرة واحدة)", Color.rgb(25, 105, 190)) {
+            chooseGameFolder()
         }, buttonParams())
         page.addView(gameStatus, matchWrap())
         page.addView(spacer(18))
@@ -95,37 +101,125 @@ class MainActivity : Activity() {
         setContentView(page)
     }
 
-    private fun chooseFile(requestCode: Int, title: String) {
+    private fun chooseBios() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
-            putExtra(Intent.EXTRA_TITLE, title)
+            putExtra(Intent.EXTRA_TITLE, "اختر ملف BIOS")
         }
-        startActivityForResult(intent, requestCode)
+        startActivityForResult(intent, PICK_BIOS)
     }
 
-    @Deprecated("Using the activity result callback keeps this starter compatible with the minimal dependency setup.")
+    private fun chooseGameFolder() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        startActivityForResult(intent, PICK_GAME_FOLDER)
+    }
+
+    @Deprecated("Using activity result callback keeps this starter compatible with the minimal dependency setup.")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK || data?.data == null) return
-        val uri: Uri = data.data!!
-        val key = if (requestCode == PICK_BIOS) "bios_uri" else if (requestCode == PICK_GAME) "game_uri" else return
-        val flags = data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-        try { contentResolver.takePersistableUriPermission(uri, flags) } catch (_: SecurityException) {}
-        prefs.edit().putString(key, uri.toString()).apply()
-        refreshStatuses()
+        val uri = data.data!!
+        if (requestCode == PICK_BIOS) {
+            val flags = data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            try { contentResolver.takePersistableUriPermission(uri, flags) } catch (_: SecurityException) {}
+            prefs.edit().putString("bios_uri", uri.toString()).apply()
+            refreshStatuses()
+        } else if (requestCode == PICK_GAME_FOLDER) {
+            val flags = data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            try { contentResolver.takePersistableUriPermission(uri, flags) } catch (_: SecurityException) {}
+            gameStatus.text = "اللعبة: جارٍ نسخ ملفاتها وحفظها..."
+            Thread {
+                try {
+                    val selected = importGameFolder(uri)
+                    runOnUiThread {
+                        prefs.edit().putString("game_path", selected.absolutePath).apply()
+                        refreshStatuses()
+                        android.app.AlertDialog.Builder(this)
+                            .setTitle("تم حفظ اللعبة")
+                            .setMessage("تم نسخ ملفات اللعبة إلى التطبيق. لن تحتاج لاختيارها مرة أخرى.")
+                            .setPositiveButton("حسنًا", null)
+                            .show()
+                    }
+                } catch (error: Exception) {
+                    runOnUiThread {
+                        gameStatus.text = "تعذر حفظ اللعبة"
+                        android.app.AlertDialog.Builder(this)
+                            .setTitle("تعذر استيراد اللعبة")
+                            .setMessage(error.message ?: "تأكد أن المجلد يحتوي ملفات CUE/BIN أو CHD/ISO.")
+                            .setPositiveButton("حسنًا", null)
+                            .show()
+                    }
+                }
+            }.start()
+        }
+    }
+
+    private fun importGameFolder(treeUri: Uri): File {
+        val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, rootId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE
+        )
+        val destination = File(filesDir, "games/pepsiman").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val copied = mutableListOf<String>()
+        contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            val idColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeColumn = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            while (cursor.moveToNext()) {
+                val name = cursor.getString(nameColumn) ?: continue
+                val mime = cursor.getString(mimeColumn)
+                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
+                val extension = name.substringAfterLast('.', "").lowercase()
+                if (extension !in GAME_EXTENSIONS) continue
+                val documentId = cursor.getString(idColumn)
+                val documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
+                val output = File(destination, name)
+                contentResolver.openInputStream(documentUri)?.use { input ->
+                    FileOutputStream(output).use { out -> input.copyTo(out) }
+                } ?: throw IllegalStateException("لم أستطع قراءة الملف: $name")
+                copied.add(name)
+            }
+        } ?: throw IllegalStateException("تعذر قراءة المجلد المحدد")
+        val cue = copied.firstOrNull { it.endsWith(".cue", ignoreCase = true) }
+        val singleImage = copied.firstOrNull {
+            it.substringAfterLast('.', "").lowercase() in setOf("chd", "iso", "img")
+        }
+        val mainFile = cue ?: singleImage
+            ?: throw IllegalStateException("لم أجد ملف CUE أو CHD أو ISO في المجلد. تأكد أن ملفات BIN بجانب ملف CUE.")
+        if (cue != null && copied.none { it.endsWith(".bin", ignoreCase = true) }) {
+            throw IllegalStateException("وجدت ملف CUE لكن ملفات BIN غير موجودة في نفس المجلد.")
+        }
+        prefs.edit().putString("game_file_name", mainFile).apply()
+        return File(destination, mainFile)
     }
 
     private fun refreshStatuses() {
         biosStatus.text = if (prefs.contains("bios_uri")) "BIOS: تم اختيار الملف" else "BIOS: لم يتم الاختيار بعد"
-        gameStatus.text = if (prefs.contains("game_uri")) "اللعبة: تم اختيار الملف" else "اللعبة: لم يتم الاختيار بعد"
+        val gamePath = prefs.getString("game_path", null)
+        val gameFile = gamePath?.let { File(it) }
+        gameStatus.text = if (gameFile?.exists() == true) {
+            "اللعبة محفوظة: ${prefs.getString("game_file_name", gameFile.name)}"
+        } else {
+            "اللعبة: لم يتم اختيارها بعد"
+        }
     }
 
     private fun showCoreNotice() {
-        val message = if (coreLoaded) {
-            "تم تحميل مكتبة SwanStation بنجاح. ما زلنا نحتاج ربط Libretro frontend بالصورة والصوت وأزرار التحكم قبل تشغيل اللعبة."
-        } else {
-            "تعذر تحميل مكتبة SwanStation native core. أعد بناء APK وافحص سجل البناء."
+        val gamePath = prefs.getString("game_path", null)
+        val hasGame = gamePath != null && File(gamePath).exists()
+        val message = when {
+            !hasGame -> "اختر مجلد اللعبة أولًا ليتم حفظ ملفات CUE/BIN أو CHD/ISO داخل التطبيق."
+            !coreLoaded -> "تعذر تحميل مكتبة SwanStation native core. أعد بناء APK وافحص سجل البناء."
+            else -> "تم حفظ اللعبة ومكتبة SwanStation متصلة. ما زلنا نحتاج إكمال Libretro frontend للصورة والصوت وأزرار التحكم قبل تشغيل اللعبة."
         }
         android.app.AlertDialog.Builder(this)
             .setTitle("محرك المحاكاة")
