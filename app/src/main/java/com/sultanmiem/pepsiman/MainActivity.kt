@@ -21,6 +21,8 @@ import android.media.AudioTrack
 import android.widget.ImageView
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
 
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("pepsiman_setup", MODE_PRIVATE) }
@@ -33,6 +35,9 @@ class MainActivity : Activity() {
     @Volatile private var emulationRunning = false
     private var emulationThread: Thread? = null
     private var audioTrack: AudioTrack? = null
+    private val audioQueue = ArrayBlockingQueue<ShortArray>(16)
+    @Volatile private var audioRunning = false
+    private var audioThread: Thread? = null
 
     companion object {
         private const val PICK_BIOS = 1001
@@ -67,7 +72,47 @@ class MainActivity : Activity() {
     }
 
     fun onNativeAudio(samples: ShortArray) {
-        audioTrack?.write(samples, 0, samples.size)
+        if (audioRunning && samples.isNotEmpty()) {
+            if (!audioQueue.offer(samples)) {
+                audioQueue.poll()
+                audioQueue.offer(samples)
+            }
+        }
+    }
+
+    private fun startAudioOutput() {
+        val minBuffer = AudioTrack.getMinBufferSize(44100, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+        val bufferBytes = maxOf(minBuffer * 4, 32768)
+        audioTrack = AudioTrack(
+            AudioManager.STREAM_MUSIC, 44100, AudioFormat.CHANNEL_OUT_STEREO,
+            AudioFormat.ENCODING_PCM_16BIT, bufferBytes, AudioTrack.MODE_STREAM
+        ).apply { play() }
+        audioQueue.clear()
+        audioRunning = true
+        audioThread = Thread {
+            while (audioRunning || audioQueue.isNotEmpty()) {
+                try {
+                    val chunk = audioQueue.poll(100, TimeUnit.MILLISECONDS) ?: continue
+                    var offset = 0
+                    while (offset < chunk.size && audioRunning) {
+                        val written = audioTrack?.write(chunk, offset, chunk.size - offset, AudioTrack.WRITE_BLOCKING) ?: 0
+                        if (written <= 0) break
+                        offset += written
+                    }
+                } catch (_: InterruptedException) {
+                    if (!audioRunning) break
+                }
+            }
+        }.apply { name = "PepsiMan-Audio"; start() }
+    }
+
+    private fun stopAudioOutput() {
+        audioRunning = false
+        audioThread?.interrupt()
+        try { audioThread?.join(300) } catch (_: InterruptedException) {}
+        audioThread = null
+        audioQueue.clear()
+        stopAudioOutput()
     }
 
     private fun buildScreen() {
@@ -269,11 +314,7 @@ class MainActivity : Activity() {
                     FileOutputStream(biosFile).use { output -> input.copyTo(output) }
                 } ?: throw IllegalStateException("تعذر قراءة ملف BIOS")
                 val saves = File(filesDir, "saves").apply { mkdirs() }
-                val minBuffer = AudioTrack.getMinBufferSize(44100, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
-                audioTrack = AudioTrack(
-                    AudioManager.STREAM_MUSIC, 44100, AudioFormat.CHANNEL_OUT_STEREO,
-                    AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuffer, 16384), AudioTrack.MODE_STREAM
-                ).apply { play() }
+                startAudioOutput()
                 val loaded = nativeStart(biosDir.absolutePath, saves.absolutePath, gamePath.absolutePath)
                 if (!loaded) throw IllegalStateException("محرك SwanStation رفض ملف اللعبة أو لم يتمكن من تهيئة BIOS.")
                 emulationRunning = true
@@ -288,9 +329,7 @@ class MainActivity : Activity() {
                     }
                 }.apply { name = "PepsiMan-Emulation"; start() }
             } catch (error: Exception) {
-                audioTrack?.pause()
-                audioTrack?.release()
-                audioTrack = null
+                stopAudioOutput()
                 runOnUiThread {
                     android.app.AlertDialog.Builder(this)
                         .setTitle("تعذر تشغيل اللعبة")
