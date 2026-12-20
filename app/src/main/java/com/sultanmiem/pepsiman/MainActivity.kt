@@ -36,6 +36,7 @@ class MainActivity : Activity() {
     private val coreLoaded: Boolean get() = coreInfo != null
     private lateinit var frameImage: ImageView
     @Volatile private var emulationRunning = false
+    @Volatile private var fastForwardHeld = false
     private var emulationThread: Thread? = null
     private var audioTrack: AudioTrack? = null
     private val audioQueue = ArrayBlockingQueue<ShortArray>(64)
@@ -335,7 +336,9 @@ class MainActivity : Activity() {
                         val start = System.nanoTime()
                         nativeRunFrame()
                         val elapsed = (System.nanoTime() - start) / 1_000_000
-                        val delay = 16 - elapsed
+                        // Hold the 2x control to target twice the normal frame rate.
+                        val targetFrameMs = if (fastForwardHeld) 8L else 16L
+                        val delay = targetFrameMs - elapsed
                         if (delay > 0) try { Thread.sleep(delay) } catch (_: InterruptedException) {}
                     }
                 }.apply { name = "PepsiMan-Emulation"; start() }
@@ -370,6 +373,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         emulationRunning = false
+        fastForwardHeld = false
         emulationThread?.join(500)
         try { nativeStop() } catch (_: UnsatisfiedLinkError) {}
         stopAudioOutput()
@@ -423,6 +427,40 @@ class MainActivity : Activity() {
             FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
         ).apply { bottomMargin = dp(28) })
+        // Hold-to-fast-forward button: returns to normal speed immediately on release.
+        val speedButton = TextView(this).apply {
+            text = "2×"
+            textSize = 20f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            alpha = 0.82f
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.rgb(180, 45, 35))
+                setStroke(dp(2), Color.WHITE)
+            }
+            isClickable = true
+            setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                        fastForwardHeld = true
+                        alpha = 1.0f
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_UP -> {
+                        fastForwardHeld = false
+                        alpha = 0.82f
+                        true
+                    }
+                    else -> true
+                }
+            }
+        }
+        screen.addView(speedButton, FrameLayout.LayoutParams(dp(58), dp(58), Gravity.TOP or Gravity.RIGHT).apply {
+            topMargin = dp(16)
+            rightMargin = dp(16)
+        })
+
         return screen
     }
 
