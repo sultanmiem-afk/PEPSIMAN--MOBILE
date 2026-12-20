@@ -72,7 +72,9 @@ class MainActivity : Activity() {
     private external fun nativeCoreInfo(): String
     private external fun nativeStart(systemDir: String, saveDir: String, gamePath: String): Boolean
     private external fun nativeRunFrame()
-    private external fun nativeSaveState(): ByteArray?\n    private external fun nativeLoadState(data: ByteArray): Boolean\n    private external fun nativeStop()
+    private external fun nativeSaveState(): ByteArray?
+    private external fun nativeLoadState(data: ByteArray): Boolean
+    private external fun nativeStop()
     private external fun nativeSetButtonState(id: Int, pressed: Boolean)
 
     fun onNativeVideo(pixels: IntArray, width: Int, height: Int) {
