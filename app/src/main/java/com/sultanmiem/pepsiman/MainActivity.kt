@@ -6,8 +6,10 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.DocumentsContract
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.graphics.Color
@@ -19,6 +21,7 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.widget.ImageView
+import android.graphics.drawable.GradientDrawable
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.ArrayBlockingQueue
@@ -61,6 +64,7 @@ class MainActivity : Activity() {
     private external fun nativeStart(systemDir: String, saveDir: String, gamePath: String): Boolean
     private external fun nativeRunFrame()
     private external fun nativeStop()
+    private external fun nativeSetButtonState(id: Int, pressed: Boolean)
 
     fun onNativeVideo(pixels: IntArray, width: Int, height: Int) {
         runOnUiThread {
@@ -112,7 +116,10 @@ class MainActivity : Activity() {
         try { audioThread?.join(300) } catch (_: InterruptedException) {}
         audioThread = null
         audioQueue.clear()
-        stopAudioOutput()
+        audioTrack?.pause()
+        audioTrack?.flush()
+        audioTrack?.release()
+        audioTrack = null
     }
 
     private fun buildScreen() {
@@ -318,7 +325,7 @@ class MainActivity : Activity() {
                 val loaded = nativeStart(biosDir.absolutePath, saves.absolutePath, gamePath.absolutePath)
                 if (!loaded) throw IllegalStateException("محرك SwanStation رفض ملف اللعبة أو لم يتمكن من تهيئة BIOS.")
                 emulationRunning = true
-                runOnUiThread { setContentView(frameImage) }
+                runOnUiThread { setContentView(createGameScreen()) }
                 emulationThread = Thread {
                     while (emulationRunning) {
                         val start = System.nanoTime()
@@ -344,11 +351,69 @@ class MainActivity : Activity() {
         emulationRunning = false
         emulationThread?.join(500)
         try { nativeStop() } catch (_: UnsatisfiedLinkError) {}
-        audioTrack?.pause()
-        audioTrack?.flush()
-        audioTrack?.release()
-        audioTrack = null
+        stopAudioOutput()
         super.onDestroy()
+    }
+
+
+    private fun createGameScreen(): View {
+        val screen = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        screen.addView(frameImage, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+        // Direction pad on the left.
+        addControlButton(screen, "▲", 4, Gravity.BOTTOM or Gravity.LEFT, 62, 62, 0, 0, 0, 142)
+        addControlButton(screen, "▼", 5, Gravity.BOTTOM or Gravity.LEFT, 62, 62, 0, 0, 0, 18)
+        addControlButton(screen, "◀", 6, Gravity.BOTTOM or Gravity.LEFT, 62, 62, 0, 0, 134, 80)
+        addControlButton(screen, "▶", 7, Gravity.BOTTOM or Gravity.LEFT, 62, 62, 134, 0, 0, 80)
+        // PlayStation face buttons: Cross, Circle, Square, Triangle.
+        addControlButton(screen, "×", 0, Gravity.BOTTOM or Gravity.RIGHT, 66, 66, 0, 0, 78, 80)
+        addControlButton(screen, "○", 8, Gravity.BOTTOM or Gravity.RIGHT, 66, 66, 78, 0, 0, 80)
+        addControlButton(screen, "□", 1, Gravity.BOTTOM or Gravity.RIGHT, 66, 66, 0, 0, 156, 150)
+        addControlButton(screen, "△", 9, Gravity.BOTTOM or Gravity.RIGHT, 66, 66, 156, 0, 0, 150)
+        addControlButton(screen, "SELECT", 2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 76, 38, 0, 0, 50, 28, 13f)
+        addControlButton(screen, "START", 3, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 76, 38, 50, 0, 0, 28, 13f)
+        return screen
+    }
+
+    private fun addControlButton(
+        parent: FrameLayout, label: String, buttonId: Int, gravity: Int,
+        width: Int, height: Int, left: Int, top: Int, right: Int, bottom: Int,
+        textSize: Float = 24f
+    ) {
+        val button = TextView(this).apply {
+            text = label
+            this.textSize = textSize
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            alpha = 0.68f
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.rgb(35, 48, 67))
+                setStroke(2, Color.argb(180, 220, 230, 245))
+            }
+            isClickable = true
+            isFocusable = true
+            setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                        nativeSetButtonState(buttonId, true)
+                        alpha = 0.95f
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
+                        nativeSetButtonState(buttonId, false)
+                        alpha = 0.68f
+                        true
+                    }
+                    else -> true
+                }
+            }
+        }
+        val params = FrameLayout.LayoutParams(width, height, gravity).apply {
+            setMargins(left, top, right, bottom)
+        }
+        parent.addView(button, params)
     }
 
     private fun showSettingsNotice() {
