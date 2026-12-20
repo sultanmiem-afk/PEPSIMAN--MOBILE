@@ -7,6 +7,8 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <mutex>
+#include <limits>
 
 extern "C" RETRO_API void retro_get_system_info(struct retro_system_info* info);
 extern "C" RETRO_API void retro_set_environment(retro_environment_t);
@@ -29,6 +31,7 @@ jmethodID g_audio_method = nullptr;
 std::string g_system_dir, g_save_dir;
 bool g_initialized = false, g_game_loaded = false;
 std::vector<int16_t> g_pending_audio;
+std::mutex g_core_mutex;
 std::array<std::atomic_bool, 16> g_buttons{};
 unsigned g_pixel_format = RETRO_PIXEL_FORMAT_XRGB8888;
 const retro_variable k_options[] = {
@@ -237,7 +240,35 @@ Java_com_sultanmiem_pepsiman_MainActivity_nativeSetButtonState(JNIEnv*, jobject,
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_sultanmiem_pepsiman_MainActivity_nativeRunFrame(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> lock(g_core_mutex);
     if (g_game_loaded) retro_run();
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_com_sultanmiem_pepsiman_MainActivity_nativeSaveState(JNIEnv* env, jobject) {
+    std::lock_guard<std::mutex> lock(g_core_mutex);
+    if (!g_game_loaded) return nullptr;
+    const size_t size = retro_serialize_size();
+    if (size == 0 || size > static_cast<size_t>(std::numeric_limits<jsize>::max())) return nullptr;
+    std::vector<uint8_t> state(size);
+    if (!retro_serialize(state.data(), state.size())) return nullptr;
+    jbyteArray result = env->NewByteArray(static_cast<jsize>(size));
+    if (result) env->SetByteArrayRegion(result, 0, static_cast<jsize>(size),
+                                        reinterpret_cast<const jbyte*>(state.data()));
+    return result;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_sultanmiem_pepsiman_MainActivity_nativeLoadState(JNIEnv* env, jobject, jbyteArray data) {
+    if (!data) return JNI_FALSE;
+    std::lock_guard<std::mutex> lock(g_core_mutex);
+    if (!g_game_loaded) return JNI_FALSE;
+    const jsize size = env->GetArrayLength(data);
+    if (size <= 0 || static_cast<size_t>(size) != retro_serialize_size()) return JNI_FALSE;
+    std::vector<uint8_t> state(static_cast<size_t>(size));
+    env->GetByteArrayRegion(data, 0, size, reinterpret_cast<jbyte*>(state.data()));
+    if (env->ExceptionCheck()) { env->ExceptionClear(); return JNI_FALSE; }
+    return retro_unserialize(state.data(), state.size()) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT void JNICALL
