@@ -385,7 +385,7 @@ class MainActivity : Activity() {
             text = label
             this.textSize = textSize
             setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
+            setGravity(Gravity.CENTER)
             alpha = 0.68f
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
