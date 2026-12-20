@@ -169,4 +169,8 @@ if (BUILD_SHARED_LIBS)
   install(FILES ${CMAKE_BINARY_DIR}/libchdr.pc DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig")
 endif()
 
-add_subdirectory(tests)
+# The benchmark is a host-side utility, not part of the Android emulator.
+# It uses libretro VFS symbols that are provided by the frontend at runtime.
+if(NOT ANDROID)
+  add_subdirectory(tests)
+endif()
