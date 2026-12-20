@@ -167,6 +167,18 @@ size_t audio_batch(const int16_t* samples, size_t frames) {
 void input_poll() {}
 int16_t input_state(unsigned, unsigned device, unsigned, unsigned id) {
     if (device != RETRO_DEVICE_JOYPAD) return 0;
+
+    // SwanStation may query all pressed buttons through the Libretro bitmask API.
+    // Since GET_INPUT_BITMASKS is advertised, this case must be implemented.
+    if (id == RETRO_DEVICE_ID_JOYPAD_MASK) {
+        uint16_t mask = 0;
+        for (unsigned button = 0; button < g_buttons.size(); ++button) {
+            if (g_buttons[button].load(std::memory_order_relaxed))
+                mask |= static_cast<uint16_t>(1u << button);
+        }
+        return static_cast<int16_t>(mask);
+    }
+
     if (id >= g_buttons.size()) return 0;
     return g_buttons[id].load(std::memory_order_relaxed) ? 1 : 0;
 }
