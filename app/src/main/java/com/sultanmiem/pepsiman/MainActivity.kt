@@ -72,7 +72,7 @@ class MainActivity : Activity() {
     private external fun nativeCoreInfo(): String
     private external fun nativeStart(systemDir: String, saveDir: String, gamePath: String): Boolean
     private external fun nativeRunFrame()
-    private external fun nativeStop()
+    private external fun nativeSaveState(): ByteArray?\n    private external fun nativeLoadState(data: ByteArray): Boolean\n    private external fun nativeStop()
     private external fun nativeSetButtonState(id: Int, pressed: Boolean)
 
     fun onNativeVideo(pixels: IntArray, width: Int, height: Int) {
@@ -409,6 +409,22 @@ class MainActivity : Activity() {
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
 
+        val saveStatesButton = TextView(this).apply {
+            text = "💾"
+            textSize = 25f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(14).toFloat()
+                setColor(Color.argb(190, 28, 38, 55))
+                setStroke(dp(1), Color.LTGRAY)
+            }
+            setOnClickListener { showSaveStatesMenu() }
+        }
+        screen.addView(saveStatesButton, FrameLayout.LayoutParams(dp(58), dp(48),
+            Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(12) })
+
         // Compact D-pad on the lower-left.
         val dpad = FrameLayout(this)
         val dpadSize = dp(190)
@@ -527,6 +543,64 @@ class MainActivity : Activity() {
 
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density + 0.5f).toInt()
+
+    private fun saveStateFile(slot: Int): File =
+        File(File(filesDir, "save_states").apply { mkdirs() }, "slot_$slot.state")
+
+    private fun showSaveStatesMenu() {
+        val slots = (1..5).map { slot ->
+            val file = saveStateFile(slot)
+            if (file.isFile) {
+                val date = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
+                    .format(java.util.Date(file.lastModified()))
+                "الخانة $slot  •  $date"
+            } else {
+                "الخانة $slot  •  فارغة"
+            }
+        }.toTypedArray()
+
+        android.app.AlertDialog.Builder(this)
+            .setTitle("حالات الحفظ")
+            .setItems(slots) { _, which ->
+                val slot = which + 1
+                val file = saveStateFile(slot)
+                val options = arrayOf("حفظ في الخانة $slot", "تحميل الخانة $slot")
+                android.app.AlertDialog.Builder(this)
+                    .setTitle(slots[which])
+                    .setItems(options) { _, action ->
+                        if (action == 0) {
+                            try {
+                                val state = nativeSaveState()
+                                    ?: throw IllegalStateException("المحرك لم يتمكن من إنشاء حالة الحفظ.")
+                                file.writeBytes(state)
+                                android.widget.Toast.makeText(this, "تم الحفظ في الخانة $slot", android.widget.Toast.LENGTH_SHORT).show()
+                            } catch (error: Exception) {
+                                android.app.AlertDialog.Builder(this)
+                                    .setMessage(error.message ?: "تعذر حفظ الحالة.")
+                                    .setPositiveButton("حسنًا", null).show()
+                            }
+                        } else {
+                            if (!file.isFile) {
+                                android.widget.Toast.makeText(this, "هذه الخانة فارغة", android.widget.Toast.LENGTH_SHORT).show()
+                            } else {
+                                try {
+                                    val loaded = nativeLoadState(file.readBytes())
+                                    if (!loaded) throw IllegalStateException("تعذر تحميل الحالة. قد تكون غير متوافقة مع إصدار المحرك الحالي.")
+                                    android.widget.Toast.makeText(this, "تم تحميل الخانة $slot", android.widget.Toast.LENGTH_SHORT).show()
+                                } catch (error: Exception) {
+                                    android.app.AlertDialog.Builder(this)
+                                        .setMessage(error.message ?: "تعذر تحميل حالة الحفظ.")
+                                        .setPositiveButton("حسنًا", null).show()
+                                }
+                            }
+                        }
+                    }
+                    .setNegativeButton("إلغاء", null)
+                    .show()
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
+    }
 
     private fun showSettingsNotice() {
         android.app.AlertDialog.Builder(this)
