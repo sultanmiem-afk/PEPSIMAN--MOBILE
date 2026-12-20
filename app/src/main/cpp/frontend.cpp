@@ -1,6 +1,8 @@
 #include <jni.h>
 #include <libretro.h>
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -27,6 +29,7 @@ jmethodID g_audio_method = nullptr;
 std::string g_system_dir, g_save_dir;
 bool g_initialized = false, g_game_loaded = false;
 std::vector<int16_t> g_pending_audio;
+std::array<std::atomic_bool, 16> g_buttons{};
 unsigned g_pixel_format = RETRO_PIXEL_FORMAT_XRGB8888;
 const retro_variable k_options[] = {
     {"swanstation_GPU_Renderer", "Renderer; Software"},
@@ -164,8 +167,8 @@ size_t audio_batch(const int16_t* samples, size_t frames) {
 void input_poll() {}
 int16_t input_state(unsigned, unsigned device, unsigned, unsigned id) {
     if (device != RETRO_DEVICE_JOYPAD) return 0;
-    (void)id;
-    return 0;
+    if (id >= g_buttons.size()) return 0;
+    return g_buttons[id].load(std::memory_order_relaxed) ? 1 : 0;
 }
 }
 
@@ -212,6 +215,12 @@ Java_com_sultanmiem_pepsiman_MainActivity_nativeStart(JNIEnv* env, jobject activ
     env->ReleaseStringUTFChars(save_dir, save);
     env->ReleaseStringUTFChars(game_path, game);
     return loaded ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_sultanmiem_pepsiman_MainActivity_nativeSetButtonState(JNIEnv*, jobject, jint id, jboolean pressed) {
+    if (id >= 0 && static_cast<size_t>(id) < g_buttons.size())
+        g_buttons[static_cast<size_t>(id)].store(pressed == JNI_TRUE, std::memory_order_relaxed);
 }
 
 extern "C" JNIEXPORT void JNICALL
